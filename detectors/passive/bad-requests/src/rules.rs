@@ -6,6 +6,8 @@ use std::net::IpAddr;
 use clap::ValueEnum;
 use repsheet_event::Event;
 
+use crate::paths::Paths;
+
 /// What a rule does when it matches. Ordered from weakest to strongest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
 pub enum Action {
@@ -46,16 +48,18 @@ impl Action {
 pub enum Rule {
     Host,
     Method,
+    Path,
     UserAgent,
 }
 
 impl Rule {
-    pub const ALL: [Rule; 3] = [Rule::Host, Rule::Method, Rule::UserAgent];
+    pub const ALL: [Rule; 4] = [Rule::Host, Rule::Method, Rule::Path, Rule::UserAgent];
 
     pub fn name(self) -> &'static str {
         match self {
             Rule::Host => "host",
             Rule::Method => "method",
+            Rule::Path => "path",
             Rule::UserAgent => "user_agent",
         }
     }
@@ -88,8 +92,10 @@ pub struct Rules {
     /// The names this site answers to. None: only IP addresses are wrong.
     pub hosts: Option<HashSet<String>>,
     pub methods: HashSet<String>,
+    pub paths: Paths,
     pub host: Action,
     pub method: Action,
+    pub path: Action,
     pub user_agent: Action,
 }
 
@@ -98,6 +104,7 @@ impl Rules {
         match rule {
             Rule::Host => self.host,
             Rule::Method => self.method,
+            Rule::Path => self.path,
             Rule::UserAgent => self.user_agent,
         }
     }
@@ -121,6 +128,7 @@ impl Rules {
         }
         add(Rule::Method, self.method_problem(&e.method));
         if parsed {
+            add(Rule::Path, self.path_problem(&e.uri));
             add(
                 Rule::UserAgent,
                 e.ua.trim().is_empty().then(|| "no User-Agent".to_string()),
@@ -149,6 +157,12 @@ impl Rules {
         } else {
             format!("Host {} is not a site served here", shown(host))
         })
+    }
+
+    fn path_problem(&self, target: &str) -> Option<String> {
+        let pattern = self.paths.matching(target)?;
+        let path = target.split(['?', '#']).next().unwrap_or("");
+        Some(format!("path {} matches {pattern:?}", shown(path)))
     }
 
     fn method_problem(&self, method: &str) -> Option<String> {
@@ -222,8 +236,10 @@ mod tests {
         Rules {
             hosts: hosts.map(|h| list(h).iter().map(|s| normalize_host(s)).collect()),
             methods: list("GET,HEAD").into_iter().collect(),
+            paths: Paths::parse("default").unwrap(),
             host: Action::Block,
             method: Action::Block,
+            path: Action::Block,
             user_agent: Action::Mark,
         }
     }
@@ -331,5 +347,27 @@ mod tests {
             .check(&event("evil\n.com", "GET", "x"))
             .unwrap();
         assert_eq!(v.reason(), r#"Host "evil?.com" is not a site served here"#);
+    }
+
+    #[test]
+    fn paths() {
+        let r = rules(Some("example.com"));
+        let mut e = event("example.com", "GET", "x");
+        e.uri = "/%2Eenv?debug=1".into();
+        let v = r.check(&e).unwrap();
+        assert_eq!(
+            (v.action, v.reason()),
+            (Action::Block, r#"path "/%2Eenv" matches "*/.*""#.into())
+        );
+        e.uri = "/.well-known/acme-challenge/token".into();
+        assert_eq!(r.check(&e), None);
+        // Several rules: the path is listed with the others.
+        let mut e = event("203.0.113.9", "GET", "");
+        e.uri = "/.git/config".into();
+        let v = r.check(&e).unwrap();
+        assert_eq!(
+            v.findings.iter().map(|f| f.rule).collect::<Vec<_>>(),
+            [Rule::Host, Rule::Path, Rule::UserAgent]
+        );
     }
 }

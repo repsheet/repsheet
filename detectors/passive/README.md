@@ -63,7 +63,7 @@ is down, nginx serves requests exactly as before.
 
 ```nginx
 # http {}: print this with `repsheet-collector --print-log-format`
-log_format repsheet_events escape=json '{"time":$msec,"addr":"$remote_addr","status":$status,"method":"$request_method","host":"$host","uri":"$uri","ua":"$http_user_agent","repsheet":"$repsheet_status"}';
+log_format repsheet_events escape=json '{"time":$msec,"addr":"$remote_addr","status":$status,"method":"$request_method","host":"$host","uri":"$request_uri","ua":"$http_user_agent","repsheet":"$repsheet_status"}';
 
 # server {} (or http {}), next to your usual access log
 access_log /var/log/repsheet/events.log repsheet_events;
@@ -71,6 +71,9 @@ access_log /var/log/repsheet/events.log repsheet_events;
 
 `$remote_addr` is the client address after the realip module, so set
 `set_real_ip_from`/`real_ip_header` if nginx is behind a load balancer.
+`$request_uri` is the path (and query string) exactly as the client sent it;
+nginx's `$uri` would show the error page instead for any request answered
+through `error_page`.
 `$repsheet_status` tells analyzers what Repsheet itself decided for the
 request. Rotate the file as usual (rename, then `nginx -s reopen`, or
 copytruncate); the collector follows either.
@@ -165,6 +168,7 @@ too few requests to reach the status-codes detector's threshold.
 |------|------------|---------|
 | `host` | for a Host that is an IP address (`203.0.113.9`, `[2001:db8::1]`), or, with `--hosts`, for any name not in that list | block |
 | `method` | with a method not in `--methods`, or a request line nginx could not parse (TLS or garbage sent to a plain HTTP port) | block |
+| `path` | for a path matching `--paths`: by default, files no site serves (`/.env`, `/.git/config`, `/.aws/credentials`, `wp-config.php`) | block |
 | `user_agent` | without a User-Agent header | mark |
 
 ```
@@ -182,6 +186,8 @@ repsheet-bad-requests --hosts example.com,www.example.com --methods GET,HEAD \
 | `--host-action` | `REPSHEET_BAD_REQUESTS_HOST_ACTION` | `block` | `block`, `mark` or `off`. |
 | `--methods` | `REPSHEET_BAD_REQUESTS_METHODS` | `GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS` | The methods the site accepts. A static site needs only `GET,HEAD`. |
 | `--method-action` | `REPSHEET_BAD_REQUESTS_METHOD_ACTION` | `block` | `block`, `mark` or `off`. |
+| `--paths` | `REPSHEET_BAD_REQUESTS_PATHS` | `default` | Path patterns, comma-separated (see below). |
+| `--path-action` | `REPSHEET_BAD_REQUESTS_PATH_ACTION` | `block` | `block`, `mark` or `off`. |
 | `--no-user-agent-action` | `REPSHEET_BAD_REQUESTS_NO_USER_AGENT_ACTION` | `mark` | `block`, `mark` or `off`. |
 | `--ttl` | `REPSHEET_BAD_REQUESTS_TTL` | `1h` | How long the decision lasts. |
 | `--name` | `REPSHEET_BAD_REQUESTS_NAME` | `bad-requests` | The author (`BY`). |
@@ -192,6 +198,27 @@ repsheet-bad-requests --hosts example.com,www.example.com --methods GET,HEAD \
 * **List every name the site answers to,** including the ones it only
   redirects from (`www.`), in `--hosts`. Monitoring that requests the site by
   address must be allowed (`REPSHEET.ALLOW`) or kept out of the events log.
+* **Paths.** Patterns are globs matched against the whole path, where `*`
+  matches anything (`/` included). The path is the one the client sent
+  (`$request_uri` in the log format), without its query string,
+  percent-decoded, lowercased, with `//`, `.` and `..` resolved, so
+  `/%2Eenv` and `/.well-known/../.env` are both `/.env`. `!pattern` exempts a
+  path; as in .gitignore, the last pattern that matches decides. `default`
+  stands for:
+
+  ```
+  */.*                       dotfiles and dot directories (.env, .git/, .aws/, .ssh/) ...
+  !/.well-known/*            ... except RFC 8615's (ACME, security.txt)
+  */wp-config.php*
+  */phpunit/*eval-stdin.php
+  */etc/passwd*
+  */proc/self/*
+  ```
+
+  Add what your site does not have, after `default`: a site without PHP can
+  use `default,*.php*,*/wp-*`, which also catches `/.well-known/shell.php`.
+  If your platform serves a dot path (`/.auth/` on Azure Static Web Apps),
+  exempt it: `default,!/.auth/*`.
 * **When several rules match,** the strongest action wins and the reason
   lists them all. A request whose line nginx could not parse is judged on
   that alone: nginx read no headers, so their absence means nothing.
@@ -204,7 +231,8 @@ repsheet-bad-requests --hosts example.com,www.example.com --methods GET,HEAD \
 * **One decision per address a minute.** Later bad requests from an address
   it just decided about are counted, not written again.
 
-Metrics: `repsheet_bad_requests_events_total`, `_matched_total{rule}`,
+Metrics: `repsheet_bad_requests_events_total`, `_matched_total{rule}` (`host`,
+`method`, `path`, `user_agent`),
 `_already_decided_total`, `_repeats_total`, `_parse_errors_total`,
 `_decisions_total{action}`, `_decision_errors_total`, `_collectors`.
 

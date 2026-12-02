@@ -1,13 +1,15 @@
 //! repsheet-bad-requests: a passive detector that blocks client addresses on
 //! a single request no real visitor sends: one addressed to an IP address or
 //! to a site this server does not host, one with a method the site does not
-//! accept or a request line nginx could not parse, or (marked, by default)
-//! one without a User-Agent.
+//! accept or a request line nginx could not parse, one for a path no site
+//! serves (/.env, /.git/config), or (marked, by default) one without a
+//! User-Agent.
 //!
 //! Collectors (repsheet-collector) connect and send one event per request.
 //! Unlike repsheet-status-codes there is nothing to count: the first such
 //! request decides.
 
+mod paths;
 mod rules;
 
 use std::collections::{HashMap, HashSet};
@@ -73,6 +75,19 @@ struct Args {
     #[arg(long, env = "REPSHEET_BAD_REQUESTS_METHOD_ACTION", value_enum, default_value_t = Action::Block)]
     method_action: Action,
 
+    /// Paths no visitor requests: comma-separated globs matched against the
+    /// whole path (decoded, lowercase, `..` resolved), where `*` matches
+    /// anything. `!pattern` exempts; the last pattern that matches decides.
+    /// `default` stands for files no site serves (dotfiles but
+    /// /.well-known/, wp-config.php, ...). Add what your site does not have:
+    /// default,*.php*,/wp-*
+    #[arg(long, env = "REPSHEET_BAD_REQUESTS_PATHS", default_value = "default", value_parser = paths::Paths::parse)]
+    paths: paths::Paths,
+
+    /// What to do about a request for one of those paths.
+    #[arg(long, env = "REPSHEET_BAD_REQUESTS_PATH_ACTION", value_enum, default_value_t = Action::Block)]
+    path_action: Action,
+
     /// What to do about a request without a User-Agent.
     #[arg(long, env = "REPSHEET_BAD_REQUESTS_NO_USER_AGENT_ACTION", value_enum, default_value_t = Action::Mark)]
     no_user_agent_action: Action,
@@ -111,8 +126,10 @@ impl Args {
         Ok(Rules {
             hosts: (!hosts.is_empty()).then_some(hosts),
             methods,
+            paths: self.paths.clone(),
             host: self.host_action,
             method: self.method_action,
+            path: self.path_action,
             user_agent: self.no_user_agent_action,
         })
     }
@@ -121,7 +138,7 @@ impl Args {
 #[derive(Default)]
 struct Stats {
     events: AtomicU64,
-    matched: [AtomicU64; 3],
+    matched: [AtomicU64; 4],
     already_decided: AtomicU64,
     repeats: AtomicU64,
     parse_errors: AtomicU64,
@@ -396,13 +413,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => "IP address hosts".to_string(),
     };
+    if rules.paths.is_empty() && rules.path != Action::Off {
+        tracing::warn!("--paths is empty: no path is bad");
+    }
     let mut methods: Vec<_> = rules.methods.iter().cloned().collect();
     methods.sort();
     tracing::info!(
-        "{}: {hosts}; {}: methods other than {}; {}: no User-Agent (TTL {}s)",
+        "{}: {hosts}; {}: methods other than {}; {}: {} path patterns; {}: no User-Agent (TTL {}s)",
         rules.host.name(),
         rules.method.name(),
         methods.join(","),
+        rules.path.name(),
+        rules.paths.len(),
         rules.user_agent.name(),
         args.ttl
     );

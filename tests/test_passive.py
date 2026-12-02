@@ -17,7 +17,7 @@ from conftest import ROOT, free_port, metrics, wait_for
 # Must match repsheet_event::NGINX_LOG_FORMAT.
 LOG_FORMAT = (
     """log_format repsheet_events escape=json '{"time":$msec,"addr":"$remote_addr","status":$status,"""
-    """"method":"$request_method","host":"$host","uri":"$uri","ua":"$http_user_agent","""
+    """"method":"$request_method","host":"$host","uri":"$request_uri","ua":"$http_user_agent","""
     """"repsheet":"$repsheet_status"}';"""
 )
 
@@ -32,7 +32,9 @@ CONF = """
     server {
         listen 127.0.0.1:{port};
         access_log %(events)s repsheet_events;
+        error_page 404 /errors/404.html;
         location / { }
+        location = /errors/404.html { internal; return 404 "not found"; }
         location = /notmodified { return 304; }
         location = /moved { return 301 /; }
         location = /broken { return 503; }
@@ -465,7 +467,35 @@ class TestBadRequests:
         assert bad_metric(rig, 'decisions_total{action="block"}') == 0
         assert bad_metric(rig, 'decisions_total{action="mark"}') == 0
 
+    def test_paths_no_site_serves(self, rig, r):
+        rig.start_bad_requests()
+        n = rig.add_nginx()
+        # Answered through error_page: the event still has the path the
+        # client asked for, not /errors/404.html.
+        assert site(n, "10.2.2.1", "/.env?x=1").status == 404
+        d = wait_for(lambda: decision(r, "10.2.2.1"), message="decision")
+        assert (d["status"], d["reason"]) == ("block", 'path "/.env" matches "*/.*"')
+        site(n, "10.2.2.2", "/%2Egit/config")
+        d = wait_for(lambda: decision(r, "10.2.2.2"), message="decision")
+        assert d["reason"] == 'path "/%2Egit/config" matches "*/.*"'
+        site(n, "10.2.2.3", "/.well-known/acme-challenge/token")
+        site(n, "10.2.2.3", "/wp-login.php")  # not in the defaults
+        wait_for(lambda: bad_metric(rig, "events_total") == 4, message="events")
+        time.sleep(0.3)
+        assert decision(r, "10.2.2.3") is None
+
+    def test_site_specific_paths(self, rig, r):
+        rig.start_bad_requests("--paths", "default,*.php*,!/status.php")
+        n = rig.add_nginx()
+        site(n, "10.2.2.4", "/status.php")
+        site(n, "10.2.2.5", "/.well-known/shell.PHP")
+        d = wait_for(lambda: decision(r, "10.2.2.5"), message="decision")
+        assert d["reason"] == 'path "/.well-known/shell.PHP" matches "*.php*"'
+        assert decision(r, "10.2.2.4") is None
+        assert bad_metric(rig, 'matched_total{rule="path"}') == 1
+
     def test_bad_flags_are_rejected(self):
-        for flags in (["--host-action", "allow"], ["--ttl", "soon"], ["--methods", ","]):
+        for flags in (["--host-action", "allow"], ["--ttl", "soon"], ["--methods", ","],
+                      ["--paths", "wp-login.php"], ["--path-action", "allow"]):
             p = subprocess.run([binary("bad-requests"), *flags], capture_output=True, text=True)
             assert p.returncode != 0, flags

@@ -17,8 +17,8 @@ Decisions come from **detectors** and from people:
   addresses that get too many error responses, and the
   [bad-requests detector](detectors/passive/README.md#bad-requests) blocks an
   address on its first request that no visitor sends (to an IP address
-  instead of your site's name, with a method you do not accept, or one nginx
-  could not parse). Anything that can send a Redis command can be one: your
+  instead of your site's name, for `/.env` or `/.git/config`, with a method
+  you do not accept, or one nginx could not parse). Anything that can send a Redis command can be one: your
   SIEM, a WAF, a script, a log pipeline.
 * **People**, through the [admin UI](docs/admin.md) or `valkey-cli`.
 

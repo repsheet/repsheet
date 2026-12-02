@@ -13,9 +13,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 /// The nginx `log_format` that produces events. `$remote_addr` is the client
-/// address after the realip module; `$repsheet_status` is what Repsheet
-/// decided for the request (`block`, `allow`, `mark` or empty).
-pub const NGINX_LOG_FORMAT: &str = r#"log_format repsheet_events escape=json '{"time":$msec,"addr":"$remote_addr","status":$status,"method":"$request_method","host":"$host","uri":"$uri","ua":"$http_user_agent","repsheet":"$repsheet_status"}';"#;
+/// address after the realip module; `$request_uri` is the request target as
+/// the client sent it (`$uri` would be the error page after `error_page`);
+/// `$repsheet_status` is what Repsheet decided for the request (`block`,
+/// `allow`, `mark` or empty).
+pub const NGINX_LOG_FORMAT: &str = r#"log_format repsheet_events escape=json '{"time":$msec,"addr":"$remote_addr","status":$status,"method":"$request_method","host":"$host","uri":"$request_uri","ua":"$http_user_agent","repsheet":"$repsheet_status"}';"#;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
@@ -28,6 +30,9 @@ pub struct Event {
     pub method: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub host: String,
+    /// The request target as the client sent it (`$request_uri`): not
+    /// decoded or normalized, with the query string. Older logs have nginx's
+    /// normalized `$uri` here.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uri: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
