@@ -1,5 +1,5 @@
 # Scrapes the nginx module's metrics (location = /metrics in examples/nginx.conf)
-# and the passive detector (collector and status-codes analyzer).
+# and the passive detectors (collector, status-codes and bad-requests).
 global:
   scrape_interval: 5s
   evaluation_interval: 5s
@@ -17,6 +17,12 @@ scrape_configs:
       - targets: ["status-codes:7401"]
         labels:
           instance: status-codes
+
+  - job_name: bad-requests
+    static_configs:
+      - targets: ["bad-requests:7404"]
+        labels:
+          instance: bad-requests
 
   - job_name: collector
     static_configs:

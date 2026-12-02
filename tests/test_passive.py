@@ -1,7 +1,9 @@
-"""The status-codes passive detector: nginx -> repsheet-collector ->
-repsheet-status-codes -> Valkey -> nginx."""
+"""The passive detectors: nginx -> repsheet-collector -> an analyzer
+(repsheet-status-codes, repsheet-bad-requests) -> Valkey -> nginx."""
 
+import http.client
 import os
+import socket
 import subprocess
 import tempfile
 import time
@@ -112,6 +114,15 @@ class Rig:
             "--listen", f"127.0.0.1:{self.analyzer_port}",
             "--redis", f"redis://127.0.0.1:{self.server.port}",
             "--threshold", str(threshold), "--window", window, "--ttl", "600", *args,
+        ])
+        self.procs.append(self.analyzer)
+        return self.analyzer
+
+    def start_bad_requests(self, *args, hosts="example.com"):
+        self.analyzer = Proc(self.tmp, "bad-requests", [
+            "--listen", f"127.0.0.1:{self.analyzer_port}",
+            "--redis", f"redis://127.0.0.1:{self.server.port}",
+            "--hosts", hosts, "--methods", "GET,HEAD", "--ttl", "600", *args,
         ])
         self.procs.append(self.analyzer)
         return self.analyzer
@@ -317,4 +328,144 @@ class TestStatusCodes:
     def test_bad_flags_are_rejected(self):
         for flags in (["--statuses", "500-400"], ["--window", "soon"], ["--action", "allow"]):
             p = subprocess.run([binary("status-codes"), *flags], capture_output=True, text=True)
+            assert p.returncode != 0, flags
+
+
+def site(n, addr, path="/", host="example.com", ua="test", method="GET"):
+    """A request as a visitor sends it, unless told otherwise (ua=None: no
+    User-Agent at all, which requests and urllib3 do not allow)."""
+    conn = http.client.HTTPConnection("127.0.0.1", n.port, timeout=5)
+    try:
+        conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        conn.putheader("Host", host)
+        conn.putheader("X-Real-IP", addr)
+        if ua is not None:
+            conn.putheader("User-Agent", ua)
+        conn.endheaders()
+        resp = conn.getresponse()
+        resp.read()
+        return resp
+    finally:
+        conn.close()
+
+
+def bad_metric(rig, name):
+    return rig.analyzer.metric("repsheet_bad_requests_" + name)
+
+
+class TestBadRequests:
+    def test_ordinary_requests_are_left_alone(self, rig, r):
+        rig.start_bad_requests()
+        n = rig.add_nginx()
+        site(n, "10.2.0.1")
+        site(n, "10.2.0.1", "/missing")
+        site(n, "10.2.0.1", host="EXAMPLE.com")
+        site(n, "10.2.0.1", method="HEAD")
+        wait_for(lambda: bad_metric(rig, "events_total") == 4, message="events")
+        time.sleep(0.3)
+        assert decision(r, "10.2.0.1") is None
+        assert bad_metric(rig, 'matched_total{rule="host"}') == 0
+
+    def test_ip_host_is_blocked_on_the_first_request(self, rig, r):
+        rig.start_bad_requests()
+        n = rig.add_nginx()
+        assert site(n, "10.2.0.2", host="203.0.113.80").status == 200
+        d = wait_for(lambda: decision(r, "10.2.0.2"), message="decision")
+        assert (d["status"], d["by"]) == ("block", "bad-requests")
+        assert d["reason"] == 'Host "203.0.113.80" is an IP address'
+        remaining = int(d["expires"]) - time.time() * 1000  # --ttl 600
+        assert 590_000 < remaining <= 600_000
+        wait_for(lambda: site(n, "10.2.0.2").status == 403, message="nginx to block")
+        assert bad_metric(rig, 'decisions_total{action="block"}') == 1
+
+    def test_other_sites_are_blocked(self, rig, r):
+        rig.start_bad_requests(hosts="example.com,www.example.com")
+        n = rig.add_nginx()
+        site(n, "10.2.0.3", host="www.example.com")
+        site(n, "10.2.0.4", host="icanhazip.com")
+        d = wait_for(lambda: decision(r, "10.2.0.4"), message="decision")
+        assert d["reason"] == 'Host "icanhazip.com" is not a site served here'
+        assert decision(r, "10.2.0.3") is None
+
+    def test_without_a_host_list_only_addresses_are_wrong(self, rig, r):
+        rig.start_bad_requests(hosts="")
+        n = rig.add_nginx()
+        site(n, "10.2.0.5", host="icanhazip.com")
+        site(n, "10.2.0.6", host="[2001:db8::1]")
+        wait_for(lambda: decision(r, "10.2.0.6"), message="decision")
+        assert decision(r, "10.2.0.5") is None
+
+    def test_methods(self, rig, r):
+        rig.start_bad_requests()
+        n = rig.add_nginx()
+        site(n, "10.2.0.7", method="PROPFIND")
+        d = wait_for(lambda: decision(r, "10.2.0.7"), message="decision")
+        assert (d["status"], d["reason"]) == ("block", 'method "PROPFIND" not allowed')
+
+    def test_unparseable_request_line(self, rig, r):
+        rig.start_bad_requests()
+        n = rig.add_nginx()
+        # A TLS ClientHello sent to a plain HTTP port: nginx answers 400 and
+        # logs no method. There is no X-Real-IP, so the address is loopback.
+        with socket.create_connection(("127.0.0.1", n.port), timeout=5) as s:
+            s.sendall(bytes.fromhex("160301020001") + b"\r\n\r\n")
+            s.recv(1024)
+        d = wait_for(lambda: decision(r, "127.0.0.1"), message="decision")
+        assert d["reason"] == "request line nginx could not parse"
+
+    def test_missing_user_agent_is_marked_then_escalated(self, rig, r):
+        rig.start_bad_requests()
+        n = rig.add_nginx()
+        site(n, "10.2.0.8", ua=None)
+        d = wait_for(lambda: decision(r, "10.2.0.8"), message="mark")
+        assert (d["status"], d["reason"]) == ("mark", "no User-Agent")
+        # Marked requests go through; a worse request from it is blocked.
+        wait_for(lambda: site(n, "10.2.0.8", ua=None).status == 200
+                 and bad_metric(rig, "already_decided_total") >= 1, message="mark to sync")
+        site(n, "10.2.0.8", host="203.0.113.80", ua=None)
+        d = wait_for(lambda: (decision(r, "10.2.0.8") or {}).get("status") == "block"
+                     and decision(r, "10.2.0.8"), message="block")
+        assert d["reason"] == 'Host "203.0.113.80" is an IP address; no User-Agent'
+
+    def test_user_agent_rule_can_block_or_be_off(self, rig, r):
+        rig.start_bad_requests("--no-user-agent-action", "off")
+        n = rig.add_nginx()
+        site(n, "10.2.0.9", ua=None)
+        wait_for(lambda: bad_metric(rig, "events_total") == 1, message="event")
+        time.sleep(0.3)
+        assert decision(r, "10.2.0.9") is None
+        assert bad_metric(rig, 'matched_total{rule="user_agent"}') == 0
+
+    def test_one_decision_per_address(self, rig, r):
+        rig.start_bad_requests()
+        n = rig.add_nginx()
+        for _ in range(20):
+            site(n, "10.2.1.1", host="203.0.113.80")
+        wait_for(lambda: bad_metric(rig, 'matched_total{rule="host"}') == 20, message="events")
+        time.sleep(0.3)
+        assert bad_metric(rig, 'decisions_total{action="block"}') == 1
+
+    def test_existing_decisions_are_not_replaced(self, rig, r):
+        rig.start_bad_requests()
+        n = rig.add_nginx()
+        r.execute_command("REPSHEET.ALLOW", "10.2.1.2", "BY", "ops")
+        r.execute_command("REPSHEET.BLOCK", "10.2.1.0/24", "REASON", "abuse", "BY", "ops")
+        # Events written before nginx would have known about those decisions:
+        # REPSHEET.CHECK before writing keeps the allow, and does not add a
+        # weaker mark to an address its network already blocks.
+        now = time.time()
+        with open(n.events, "a") as f:
+            f.write(f'{{"time":{now:.3f},"addr":"10.2.1.2","status":200,"method":"GET",'
+                    f'"host":"203.0.113.80","ua":"x","repsheet":""}}\n')
+            f.write(f'{{"time":{now:.3f},"addr":"10.2.1.3","status":200,"method":"GET",'
+                    f'"host":"example.com","repsheet":""}}\n')
+        wait_for(lambda: bad_metric(rig, "already_decided_total") == 2, message="checks")
+        assert decision(r, "10.2.1.2")["status"] == "allow"
+        assert decision(r, "10.2.1.3") is None
+        assert bad_metric(rig, 'decisions_total{action="block"}') == 0
+        assert bad_metric(rig, 'decisions_total{action="mark"}') == 0
+
+    def test_bad_flags_are_rejected(self):
+        for flags in (["--host-action", "allow"], ["--ttl", "soon"], ["--methods", ","]):
+            p = subprocess.run([binary("bad-requests"), *flags], capture_output=True, text=True)
             assert p.returncode != 0, flags

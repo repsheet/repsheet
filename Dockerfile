@@ -5,6 +5,7 @@
 #   docker build --target admin  -t repsheet-admin  .
 #   docker build --target collector    -t repsheet-collector    .
 #   docker build --target status-codes -t repsheet-status-codes .
+#   docker build --target bad-requests -t repsheet-bad-requests .
 #
 # or use examples/docker-compose.yml. Modules are built inside the official
 # images they run in, so they match that nginx and Valkey exactly.
@@ -93,3 +94,11 @@ EXPOSE 7400
 ENV REPSHEET_STATUS_CODES_LISTEN=0.0.0.0:7400 \
     REPSHEET_STATUS_CODES_METRICS=0.0.0.0:7401
 ENTRYPOINT ["repsheet-status-codes"]
+
+FROM debian:trixie-slim AS bad-requests
+COPY --from=passive-build /src/passive/target/release/repsheet-bad-requests /usr/local/bin/repsheet-bad-requests
+USER nobody
+EXPOSE 7403
+ENV REPSHEET_BAD_REQUESTS_LISTEN=0.0.0.0:7403 \
+    REPSHEET_BAD_REQUESTS_METRICS=0.0.0.0:7404
+ENTRYPOINT ["repsheet-bad-requests"]

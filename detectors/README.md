@@ -45,6 +45,7 @@ and the included detectors.
 | Detector | Program | What it decides |
 |----------|---------|-----------------|
 | [status codes](passive/README.md#status-codes) | `repsheet-status-codes` | Addresses that get too many error responses (by default 50 responses with status 400-599 in a minute): block (or mark) the address. |
+| [bad requests](passive/README.md#bad-requests) | `repsheet-bad-requests` | Addresses that send a request no visitor sends: for an IP address or another site instead of yours, with a method you do not accept, or one nginx could not parse (block); without a User-Agent (mark). |
 
 The included detectors get traffic from nginx through
 [`repsheet-collector`](passive/README.md#the-log-collector), which follows

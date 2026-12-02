@@ -47,7 +47,7 @@ or avoid repeating them.
 ```mermaid
 flowchart LR
     nginx["nginx"] -- "JSON access log<br/>(one line per request)" --> collector["repsheet-collector<br/>(one per nginx host)"]
-    collector -- "events over TCP" --> analyzer["repsheet-status-codes<br/>(and other analyzers)"]
+    collector -- "events over TCP" --> analyzer["repsheet-status-codes,<br/>repsheet-bad-requests<br/>(and other analyzers)"]
     analyzer -- "REPSHEET.BLOCK ... BY status-codes" --> valkey[("Valkey")]
     valkey -- "sync" --> nginx
 ```
@@ -154,6 +154,60 @@ Metrics: `repsheet_status_codes_events_total`, `_counted_total`,
 example (`make docker-up`) runs the collector and this detector, with a
 dashboard row in Grafana.
 
+## Bad requests
+
+`repsheet-bad-requests` decides about an address on its first request that
+no visitor sends. There is nothing to count: browsers, crawlers and API
+clients never send these, scanners send little else, and most scanners make
+too few requests to reach the status-codes detector's threshold.
+
+| Rule | A request… | Default |
+|------|------------|---------|
+| `host` | for a Host that is an IP address (`203.0.113.9`, `[2001:db8::1]`), or, with `--hosts`, for any name not in that list | block |
+| `method` | with a method not in `--methods`, or a request line nginx could not parse (TLS or garbage sent to a plain HTTP port) | block |
+| `user_agent` | without a User-Agent header | mark |
+
+```
+REPSHEET.BLOCK 203.0.113.9 REASON "Host \"198.51.100.4\" is an IP address" TTL 3600 BY bad-requests
+```
+
+```sh
+repsheet-bad-requests --hosts example.com,www.example.com --methods GET,HEAD \
+    --redis redis://valkey.internal:6379 --listen 0.0.0.0:7403
+```
+
+| Flag | Environment | Default | |
+|------|-------------|---------|-|
+| `--hosts` | `REPSHEET_BAD_REQUESTS_HOSTS` | | The names the site answers to, comma-separated. Without it, only a Host that is an IP address is wrong. |
+| `--host-action` | `REPSHEET_BAD_REQUESTS_HOST_ACTION` | `block` | `block`, `mark` or `off`. |
+| `--methods` | `REPSHEET_BAD_REQUESTS_METHODS` | `GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS` | The methods the site accepts. A static site needs only `GET,HEAD`. |
+| `--method-action` | `REPSHEET_BAD_REQUESTS_METHOD_ACTION` | `block` | `block`, `mark` or `off`. |
+| `--no-user-agent-action` | `REPSHEET_BAD_REQUESTS_NO_USER_AGENT_ACTION` | `mark` | `block`, `mark` or `off`. |
+| `--ttl` | `REPSHEET_BAD_REQUESTS_TTL` | `1h` | How long the decision lasts. |
+| `--name` | `REPSHEET_BAD_REQUESTS_NAME` | `bad-requests` | The author (`BY`). |
+| `--redis` | `REPSHEET_REDIS` | `redis://127.0.0.1:6379` | Valkey/Redis with the module: the primary. |
+| `--listen` | `REPSHEET_BAD_REQUESTS_LISTEN` | `127.0.0.1:7403` | Where collectors connect. |
+| `--metrics` | `REPSHEET_BAD_REQUESTS_METRICS` | `127.0.0.1:7404` | Prometheus `/metrics` and `/healthz`. |
+
+* **List every name the site answers to,** including the ones it only
+  redirects from (`www.`), in `--hosts`. Monitoring that requests the site by
+  address must be allowed (`REPSHEET.ALLOW`) or kept out of the events log.
+* **When several rules match,** the strongest action wins and the reason
+  lists them all. A request whose line nginx could not parse is judged on
+  that alone: nginx read no headers, so their absence means nothing.
+* **Existing decisions are kept.** Requests from allowed addresses, and from
+  addresses Repsheet already treats at least as strictly, are skipped. Before
+  each write the detector also asks `REPSHEET.CHECK`, because the events can
+  run ahead of nginx's sync: a mark never replaces a block, and nothing
+  replaces an allow. A mark is raised to a block when the address sends a
+  worse request.
+* **One decision per address a minute.** Later bad requests from an address
+  it just decided about are counted, not written again.
+
+Metrics: `repsheet_bad_requests_events_total`, `_matched_total{rule}`,
+`_already_decided_total`, `_repeats_total`, `_parse_errors_total`,
+`_decisions_total{action}`, `_decision_errors_total`, `_collectors`.
+
 ## Layout
 
 Put each passive detector in its own directory here
@@ -168,3 +222,4 @@ The included ones are a Cargo workspace (`make passive`,
 | `event/` | The event type, status sets and the metrics endpoint, shared by the others. |
 | `collector/` | `repsheet-collector`. |
 | `status-codes/` | `repsheet-status-codes`. |
+| `bad-requests/` | `repsheet-bad-requests`. |

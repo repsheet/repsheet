@@ -11,11 +11,15 @@ Decisions come from **detectors** and from people:
   [bot verifier](docs/configuration.md#bot-verifier), which catches clients
   pretending to be search engine crawlers.
 * **Passive detectors** run out of band, on logs or other signals, and write
-  decisions into Valkey. The first is the
-  [status-codes detector](detectors/passive/README.md#status-codes), which
-  blocks addresses that get too many error responses, fed from nginx's access
-  log by `repsheet-collector`. Anything that can send a Redis command can be
-  one: your SIEM, a WAF, a script, a log pipeline.
+  decisions into Valkey. Two are included, fed from nginx's access log by
+  `repsheet-collector`: the
+  [status-codes detector](detectors/passive/README.md#status-codes) blocks
+  addresses that get too many error responses, and the
+  [bad-requests detector](detectors/passive/README.md#bad-requests) blocks an
+  address on its first request that no visitor sends (to an IP address
+  instead of your site's name, with a method you do not accept, or one nginx
+  could not parse). Anything that can send a Redis command can be one: your
+  SIEM, a WAF, a script, a log pipeline.
 * **People**, through the [admin UI](docs/admin.md) or `valkey-cli`.
 
 ```mermaid
@@ -50,7 +54,7 @@ flowchart LR
     active -. "reverse and forward lookups" .-> dns[("DNS resolver")]
 
     nginx -- "JSON access log" --> collector["repsheet-collector"]
-    collector -- "events" --> passive["Passive detectors<br/>(status codes; SIEM, WAF, scripts)"]
+    collector -- "events" --> passive["Passive detectors<br/>(status codes, bad requests;<br/>SIEM, WAF, scripts)"]
     passive -- "REPSHEET.BLOCK / MARK ... BY name" --> valkey
     people([Operators]) --> admin["repsheet-admin<br/>(web UI)"]
     admin -- "read and change decisions" --> valkey
@@ -72,7 +76,7 @@ flowchart LR
 | `redis/`  | A module for Valkey (≥ 7.2) and Redis (≥ 7.2). It is the source of truth: it validates and canonicalizes actors, stores decisions with optional TTLs, and keeps an ordered change log. |
 | `nginx/`  | An nginx module. It holds a full copy of the decisions in shared memory, evaluates every request against it, and runs the active detectors. |
 | `admin/`  | `repsheet-admin`, a web UI for viewing and managing decisions (Rust). |
-| `detectors/` | How detectors work, the passive detector contract, and `detectors/passive/`: `repsheet-collector` and the status-codes detector (Rust). |
+| `detectors/` | How detectors work, the passive detector contract, and `detectors/passive/`: `repsheet-collector` and the status-codes and bad-requests detectors (Rust). |
 | `bench/`  | `repsheet-bench`, which measures Repsheet's per-request overhead (Rust). |
 | `common/` | Actor parsing and canonicalization shared by the modules and the admin UI. |
 
@@ -105,10 +109,20 @@ for i in $(seq 50); do curl -s -o /dev/null localhost:8080/no-such-page; done
 curl -i localhost:8080/                         # 403, BY status-codes
 ```
 
+So is the bad-requests detector, which needs only one request: the example
+site's name is `localhost`, and a request for an address is one no visitor
+sends.
+
+```sh
+docker compose -f examples/docker-compose.yml exec valkey valkey-cli REPSHEET.CLEAR 172.16.0.0/12
+curl -s -o /dev/null 127.0.0.1:8080/
+curl -i localhost:8080/                         # 403, BY bad-requests
+```
+
 The admin UI is on http://localhost:8090. Grafana on http://localhost:3000
 shows the Repsheet dashboard (decisions, requests by decision, sync health,
 zone usage, the bot verifier's claims, answer sources and lookup latency, and
-the status-codes detector and collector), fed by Prometheus on
+the passive detectors and collector), fed by Prometheus on
 http://localhost:9090 scraping every 5 seconds. `make docker-logs` follows the logs and `make docker-down`
 stops everything.
 

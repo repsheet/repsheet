@@ -4,9 +4,11 @@
 # admin UI on http://localhost:8090 (no login; published on loopback only),
 # Grafana on http://localhost:3000 (Repsheet dashboard; admin/admin to edit),
 # Prometheus on http://localhost:9090.
-# A passive detector blocks addresses that get 50 error responses in a minute
-# (for 5 minutes): nginx logs every request to a shared volume, the collector
-# follows the log and forwards it to the status-codes analyzer.
+# Two passive detectors block addresses for 5 minutes: status-codes after 50
+# error responses in a minute, bad-requests after one request no visitor sends
+# (try curl http://127.0.0.1:8080/: the Host is an address, not localhost).
+# nginx logs every request to a shared volume; the collector follows the log
+# and forwards it to both.
 # Manage decisions with:
 #   docker compose -f examples/docker-compose.yml exec valkey valkey-cli REPSHEET.BLOCK 172.16.0.0/12 REASON demo
 name: repsheet
@@ -42,19 +44,21 @@ services:
     depends_on:
       - valkey
 
-  # Passive detector: nginx's event log -> collector -> status-codes -> Valkey.
+  # Passive detectors: nginx's event log -> collector -> status-codes and
+  # bad-requests -> Valkey.
   collector:
     build:
       context: ..
       target: collector
     environment:
       REPSHEET_COLLECTOR_FILE: /var/log/repsheet/events.log
-      REPSHEET_COLLECTOR_FORWARD: status-codes:7400
+      REPSHEET_COLLECTOR_FORWARD: status-codes:7400,bad-requests:7403
     volumes:
       - events:/var/log/repsheet:ro
     depends_on:
       - nginx
       - status-codes
+      - bad-requests
 
   status-codes:
     build:
@@ -66,6 +70,17 @@ services:
       REPSHEET_STATUS_CODES_WINDOW: 60s
       REPSHEET_STATUS_CODES_STATUSES: 400-599
       REPSHEET_STATUS_CODES_TTL: 5m
+    depends_on:
+      - valkey
+
+  bad-requests:
+    build:
+      context: ..
+      target: bad-requests
+    environment:
+      REPSHEET_REDIS: redis://valkey:6379
+      REPSHEET_BAD_REQUESTS_HOSTS: localhost
+      REPSHEET_BAD_REQUESTS_TTL: 5m
     depends_on:
       - valkey
 
