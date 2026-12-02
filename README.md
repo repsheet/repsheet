@@ -18,8 +18,10 @@ Decisions come from **detectors** and from people:
   [bad-requests detector](detectors/passive/README.md#bad-requests) blocks an
   address on its first request that no visitor sends (to an IP address
   instead of your site's name, for `/.env` or `/.git/config`, with a method
-  you do not accept, or one nginx could not parse). Anything that can send a Redis command can be one: your
-  SIEM, a WAF, a script, a log pipeline.
+  you do not accept, or one nginx could not parse). A third, `repsheet-feeds`, loads
+  [threat feeds](detectors/passive/README.md#threat-feeds) (Spamhaus DROP,
+  Tor exits) as network decisions. Anything that can send a Redis command can
+  be one: your SIEM, a WAF, a script, a log pipeline.
 * **People**, through the [admin UI](docs/admin.md) or `valkey-cli`.
 
 ```mermaid
@@ -76,7 +78,7 @@ flowchart LR
 | `redis/`  | A module for Valkey (≥ 7.2) and Redis (≥ 7.2). It is the source of truth: it validates and canonicalizes actors, stores decisions with optional TTLs, and keeps an ordered change log. |
 | `nginx/`  | An nginx module. It holds a full copy of the decisions in shared memory, evaluates every request against it, and runs the active detectors. |
 | `admin/`  | `repsheet-admin`, a web UI for viewing and managing decisions (Rust). |
-| `detectors/` | How detectors work, the passive detector contract, and `detectors/passive/`: `repsheet-collector` and the status-codes and bad-requests detectors (Rust). |
+| `detectors/` | How detectors work, the passive detector contract, and `detectors/passive/`: `repsheet-collector`, the status-codes and bad-requests detectors, and the threat feed loader (Rust). |
 | `bench/`  | `repsheet-bench`, which measures Repsheet's per-request overhead (Rust). |
 | `common/` | Actor parsing and canonicalization shared by the modules and the admin UI. |
 

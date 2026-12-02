@@ -84,6 +84,20 @@ services:
     depends_on:
       - valkey
 
+  # Threat feeds: Spamhaus DROP networks are blocked (downloaded from the
+  # internet at start and every 12 hours). Search engine crawler ranges are
+  # protected.
+  feeds:
+    build:
+      context: ..
+      target: feeds
+    environment:
+      REPSHEET_REDIS: redis://valkey:6379
+      REPSHEET_FEEDS_SPAMHAUS_DROP: block
+      REPSHEET_FEEDS_TOR_EXITS: "off"
+    depends_on:
+      - valkey
+
   prometheus:
     image: prom/prometheus:v3.16.0
     command:

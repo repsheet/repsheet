@@ -6,6 +6,7 @@
 #   docker build --target collector    -t repsheet-collector    .
 #   docker build --target status-codes -t repsheet-status-codes .
 #   docker build --target bad-requests -t repsheet-bad-requests .
+#   docker build --target feeds        -t repsheet-feeds        .
 #
 # or use examples/docker-compose.yml. Modules are built inside the official
 # images they run in, so they match that nginx and Valkey exactly.
@@ -102,3 +103,16 @@ EXPOSE 7403
 ENV REPSHEET_BAD_REQUESTS_LISTEN=0.0.0.0:7403 \
     REPSHEET_BAD_REQUESTS_METRICS=0.0.0.0:7404
 ENTRYPOINT ["repsheet-bad-requests"]
+
+FROM debian:trixie-slim AS feeds
+# Downloads feeds over HTTPS: needs the system's CA certificates.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=passive-build /src/passive/target/release/repsheet-feeds /usr/local/bin/repsheet-feeds
+# The crawler ranges the bot verifier uses, as of the image build: no feed
+# may block a search engine (REPSHEET_FEEDS_PROTECT).
+COPY --from=nginx-build /build/bot_ranges /etc/repsheet/bot_ranges
+USER nobody
+ENV REPSHEET_FEEDS_METRICS=0.0.0.0:7405 \
+    REPSHEET_FEEDS_PROTECT=/etc/repsheet/bot_ranges
+ENTRYPOINT ["repsheet-feeds"]

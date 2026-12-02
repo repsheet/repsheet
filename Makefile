@@ -36,7 +36,7 @@ test-admin: module admin
 
 test-passive: module passive
 	cargo test --manifest-path detectors/passive/Cargo.toml
-	cd tests && uv run pytest test_passive.py
+	cd tests && uv run pytest test_passive.py test_feeds.py
 
 # Full suite with ASan/UBSan on the module, Valkey and nginx.
 sanitize:

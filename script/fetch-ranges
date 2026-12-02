@@ -37,6 +37,7 @@ for name in "${!SOURCES[@]}"; do
   url="${SOURCES[$name]}"
   tmp="$(mktemp "$DIR/.$name.XXXXXX")"
   if curl -fsSL --max-time 30 "$url" -o "$tmp" && grep -q 'Prefix"' "$tmp"; then
+    chmod 644 "$tmp"  # mktemp makes it private; anyone may read the ranges
     mv "$tmp" "$DIR/$name"
     printf '%-45s %s prefixes\n' "$name" "$(grep -o 'Prefix"' "$DIR/$name" | wc -l | tr -d ' ')"
   else

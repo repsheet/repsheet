@@ -236,6 +236,70 @@ Metrics: `repsheet_bad_requests_events_total`, `_matched_total{rule}` (`host`,
 `_already_decided_total`, `_repeats_total`, `_parse_errors_total`,
 `_decisions_total{action}`, `_decision_errors_total`, `_collectors`.
 
+## Threat feeds
+
+`repsheet-feeds` loads published lists of bad addresses and networks into
+Repsheet. It reads no events: it downloads each feed on a schedule and
+brings the decisions in Valkey in line with it. nginx enforces them like any
+other decision, network entries included.
+
+| Feed | Flag | Default | What it lists |
+|------|------|---------|---------------|
+| `spamhaus-drop` | `--spamhaus-drop` | `block`, every 12h | [Spamhaus DROP](https://www.spamhaus.org/drop/), IPv4 and IPv6: networks run by criminals or hijacked from their owners (about 1,800). Check its [terms](https://www.spamhaus.org/drop/terms/) for your use. |
+| `tor-exits` | `--tor-exits` | `off`, every 1h | [Tor exit nodes](https://check.torproject.org/torbulkexitlist) (about 1,300). Real people use Tor: `mark` and rate limit rather than block. |
+
+```
+REPSHEET.BLOCK 1.10.16.0/20 REASON "Spamhaus DROP SBL256894" TTL 129600 BY feed:spamhaus-drop
+REPSHEET.MARK 171.25.193.25 REASON "Tor exit" TTL 10800 BY feed:tor-exits
+```
+
+```sh
+repsheet-feeds --redis redis://valkey.internal:6379 --tor-exits mark \
+    --protect /etc/nginx/bot_ranges
+```
+
+| Flag | Environment | Default | |
+|------|-------------|---------|-|
+| `--spamhaus-drop`, `--tor-exits` | `REPSHEET_FEEDS_SPAMHAUS_DROP`, `REPSHEET_FEEDS_TOR_EXITS` | `block`, `off` | `block`, `mark` or `off`. |
+| `--spamhaus-drop-refresh`, `--tor-exits-refresh` | `REPSHEET_FEEDS_SPAMHAUS_DROP_REFRESH`, `REPSHEET_FEEDS_TOR_EXITS_REFRESH` | `12h`, `1h` | How often to download (Spamhaus asks for no more than once an hour). |
+| `--spamhaus-drop-urls`, `--tor-exits-urls` | `REPSHEET_FEEDS_SPAMHAUS_DROP_URLS`, `REPSHEET_FEEDS_TOR_EXITS_URLS` | the publishers' | Where to download from instead, comma-separated (a mirror). |
+| `--protect` | `REPSHEET_FEEDS_PROTECT` | | Networks no feed may decide about: CIDRs, and list or JSON files or directories of them, comma-separated. |
+| `--min-prefix-v4`, `--min-prefix-v6` | `REPSHEET_FEEDS_MIN_PREFIX_V4`, `_V6` | `8`, `19` | The broadest network a feed may decide about. |
+| `--retry` | `REPSHEET_FEEDS_RETRY` | `10m` | Wait after a failed refresh. |
+| `--redis` | `REPSHEET_REDIS` | `redis://127.0.0.1:6379` | Valkey/Redis with the module: the primary. |
+| `--metrics` | `REPSHEET_FEEDS_METRICS` | `127.0.0.1:7405` | Prometheus `/metrics` and `/healthz`. |
+| `--once` | | | Refresh every feed once and exit, non-zero if any failed. |
+
+* **Only changes are written.** Each feed keeps the actors it owns in a set,
+  `repsheet-feeds:<feed>`. A refresh records new entries, clears entries the
+  feed dropped, and rewrites the rest only when they are past half their
+  TTL, so a refresh of an unchanged list writes nothing.
+* **Decisions last three refreshes** (36 hours for DROP), so a missed
+  download or two changes nothing, and if the loader stops, its decisions age
+  out on their own.
+* **A download that looks broken removes nothing.** A failed download changes
+  nothing at all. A download that is missing Spamhaus's `; EOF` line, has
+  fewer entries than a real list (500 for DROP, 300 for Tor), or has less
+  than half the entries the feed owns still adds and renews, but holds back
+  removals until a normal download.
+* **Other authors' decisions win.** An entry whose exact actor already has
+  someone else's decision (an operator's allow, another detector's block) is
+  skipped and never cleared by the feed. An operator who replaces a feed
+  decision takes it over. To exempt part of a listed network, `ALLOW` it:
+  allow beats block.
+* **Guardrails.** Entries that overlap private, loopback, documentation,
+  multicast or other reserved ranges, entries broader than the minimum
+  prefix, and entries that overlap a `--protect` network are skipped and
+  counted. Protect the bot verifier's crawler ranges so no feed blocks a
+  search engine: the `feeds` Docker image includes them as of its build and
+  protects them by default.
+
+Metrics, each labelled `feed` and `action`: `repsheet_feeds_entries`,
+`_decisions` (owned), `_invalid_entries`, `_rejected_reserved`,
+`_rejected_too_broad`, `_rejected_protected`, `_removals_held`,
+`_added_total`, `_renewed_total`, `_cleared_total`, `_conflicts_total`,
+`_failures_total`, `_last_success_timestamp_seconds`.
+
 ## Layout
 
 Put each passive detector in its own directory here
@@ -251,3 +315,4 @@ The included ones are a Cargo workspace (`make passive`,
 | `collector/` | `repsheet-collector`. |
 | `status-codes/` | `repsheet-status-codes`. |
 | `bad-requests/` | `repsheet-bad-requests`. |
+| `feeds/` | `repsheet-feeds`. |
