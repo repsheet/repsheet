@@ -106,6 +106,13 @@ struct Args {
     #[arg(long, env = "REPSHEET_FEEDS_MIN_PREFIX_V6", default_value_t = 19, value_parser = clap::value_parser!(u8).range(0..=128))]
     min_prefix_v6: u8,
 
+    /// Shortest decision TTL. A feed's decisions last three refreshes, but at
+    /// least this: removals are explicit, so the TTL only matters if this
+    /// program stops, and a short one would rewrite every entry each time it
+    /// is half gone (all 1,300 Tor exits every 90 minutes).
+    #[arg(long, env = "REPSHEET_FEEDS_MIN_TTL", default_value = "24h", value_parser = parse_duration)]
+    min_ttl: u64,
+
     /// How long to wait after a failed refresh before trying again.
     #[arg(long, env = "REPSHEET_FEEDS_RETRY", default_value = "10m", value_parser = parse_duration)]
     retry: u64,
@@ -132,8 +139,8 @@ struct Feed {
     action: Action,
     urls: Vec<String>,
     refresh: u64,
-    /// 3 refreshes: decisions outlive a missed download or two, and age out
-    /// if this program stops.
+    /// 3 refreshes, at least --min-ttl: decisions outlive a missed download
+    /// or two, and age out if this program stops.
     ttl: u64,
     stats: FeedStats,
 }
@@ -578,7 +585,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             builtin,
             action,
             refresh,
-            ttl: refresh * 3,
+            ttl: (refresh * 3).max(args.min_ttl),
             stats: FeedStats::default(),
         });
     }

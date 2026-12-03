@@ -112,8 +112,16 @@ class TestFeeds:
         assert p.returncode == 0, p.stderr
         d = decision(r, "46.0.3.1")
         assert (d["status"], d["by"], d["reason"]) == ("mark", TOR, "Tor exit")
+        # 3 hourly refreshes would be 3h; the TTL floor is 24h.
+        remaining = int(d["expires"]) - time.time() * 1000
+        assert 24 * 3600_000 - 60_000 < remaining <= 24 * 3600_000
         assert len(owned(r, "tor-exits")) == 400
         assert decision(r, "45.0.7.0/24") is None
+
+    def test_min_ttl(self, feeds, r):
+        assert feeds.once("--min-ttl", "40h").returncode == 0
+        remaining = int(decision(r, "45.0.7.0/24")["expires"]) - time.time() * 1000
+        assert 40 * 3600_000 - 60_000 < remaining <= 40 * 3600_000
 
     def test_a_second_run_writes_nothing(self, feeds, r):
         assert feeds.once().returncode == 0

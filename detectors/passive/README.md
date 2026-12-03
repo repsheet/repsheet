@@ -250,7 +250,7 @@ other decision, network entries included.
 
 ```
 REPSHEET.BLOCK 1.10.16.0/20 REASON "Spamhaus DROP SBL256894" TTL 129600 BY feed:spamhaus-drop
-REPSHEET.MARK 171.25.193.25 REASON "Tor exit" TTL 10800 BY feed:tor-exits
+REPSHEET.MARK 171.25.193.25 REASON "Tor exit" TTL 86400 BY feed:tor-exits
 ```
 
 ```sh
@@ -265,6 +265,7 @@ repsheet-feeds --redis redis://valkey.internal:6379 --tor-exits mark \
 | `--spamhaus-drop-urls`, `--tor-exits-urls` | `REPSHEET_FEEDS_SPAMHAUS_DROP_URLS`, `REPSHEET_FEEDS_TOR_EXITS_URLS` | the publishers' | Where to download from instead, comma-separated (a mirror). |
 | `--protect` | `REPSHEET_FEEDS_PROTECT` | | Networks no feed may decide about: CIDRs, and list or JSON files or directories of them, comma-separated. |
 | `--min-prefix-v4`, `--min-prefix-v6` | `REPSHEET_FEEDS_MIN_PREFIX_V4`, `_V6` | `8`, `19` | The broadest network a feed may decide about. |
+| `--min-ttl` | `REPSHEET_FEEDS_MIN_TTL` | `24h` | Shortest decision TTL (see below). |
 | `--retry` | `REPSHEET_FEEDS_RETRY` | `10m` | Wait after a failed refresh. |
 | `--redis` | `REPSHEET_REDIS` | `redis://127.0.0.1:6379` | Valkey/Redis with the module: the primary. |
 | `--metrics` | `REPSHEET_FEEDS_METRICS` | `127.0.0.1:7405` | Prometheus `/metrics` and `/healthz`. |
@@ -274,9 +275,11 @@ repsheet-feeds --redis redis://valkey.internal:6379 --tor-exits mark \
   `repsheet-feeds:<feed>`. A refresh records new entries, clears entries the
   feed dropped, and rewrites the rest only when they are past half their
   TTL, so a refresh of an unchanged list writes nothing.
-* **Decisions last three refreshes** (36 hours for DROP), so a missed
-  download or two changes nothing, and if the loader stops, its decisions age
-  out on their own.
+* **Decisions last three refreshes, and at least `--min-ttl`** (36 hours for
+  DROP, 24 for Tor), so a missed download or two changes nothing, and if the
+  loader stops, its decisions age out on their own. The floor keeps renewals
+  rare: entries a feed drops are cleared at the next refresh whatever their
+  TTL, so a short one would only rewrite every entry more often.
 * **A download that looks broken removes nothing.** A failed download changes
   nothing at all. A download that is missing Spamhaus's `; EOF` line, has
   fewer entries than a real list (500 for DROP, 300 for Tor), or has less
