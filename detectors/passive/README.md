@@ -266,7 +266,7 @@ repsheet-feeds --redis redis://valkey.internal:6379 --tor-exits mark \
 | `--protect` | `REPSHEET_FEEDS_PROTECT` | | Networks no feed may decide about: CIDRs, and list or JSON files or directories of them, comma-separated. |
 | `--min-prefix-v4`, `--min-prefix-v6` | `REPSHEET_FEEDS_MIN_PREFIX_V4`, `_V6` | `8`, `19` | The broadest network a feed may decide about. |
 | `--min-ttl` | `REPSHEET_FEEDS_MIN_TTL` | `24h` | Shortest decision TTL (see below). |
-| `--retry` | `REPSHEET_FEEDS_RETRY` | `10m` | Wait after a failed refresh. |
+| `--retry` | `REPSHEET_FEEDS_RETRY` | `10m` | Wait after a failed refresh. While Valkey is loading its data after a restart, a refresh waits for it (up to 5 minutes) instead. |
 | `--redis` | `REPSHEET_REDIS` | `redis://127.0.0.1:6379` | Valkey/Redis with the module: the primary. |
 | `--metrics` | `REPSHEET_FEEDS_METRICS` | `127.0.0.1:7405` | Prometheus `/metrics` and `/healthz`. |
 | `--once` | | | Refresh every feed once and exit, non-zero if any failed. |

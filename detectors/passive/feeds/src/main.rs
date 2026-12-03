@@ -282,6 +282,44 @@ async fn apply(conn: &ConnectionManager, feed: &Feed, ops: &[Op<'_>]) -> redis::
     Ok(())
 }
 
+/// How often, and for how long, to retry while Valkey loads its data after
+/// a restart (it answers LOADING until then; a large AOF takes a while).
+const LOADING_POLL: Duration = Duration::from_secs(2);
+const LOADING_LIMIT: Duration = Duration::from_secs(300);
+
+fn is_loading(e: &redis::RedisError) -> bool {
+    e.kind() == redis::ErrorKind::Server(redis::ServerErrorKind::BusyLoading)
+}
+
+/// Run `query` until Valkey has finished loading, polling every `poll` for
+/// at most `limit`; any other result is returned as it is. Without this a
+/// restart of Valkey costs each feed a whole --retry.
+async fn while_loading<T, F, Fut>(
+    name: &str,
+    poll: Duration,
+    limit: Duration,
+    mut query: F,
+) -> redis::RedisResult<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = redis::RedisResult<T>>,
+{
+    let start = tokio::time::Instant::now();
+    let mut logged = false;
+    loop {
+        match query().await {
+            Err(e) if is_loading(&e) && start.elapsed() + poll <= limit => {
+                if !logged {
+                    tracing::info!("{name}: Valkey is loading its data; waiting");
+                    logged = true;
+                }
+                tokio::time::sleep(poll).await;
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Download one feed and bring its decisions in line with it.
 async fn refresh_feed(ctx: &Ctx, feed: &Feed) -> Result<String, String> {
     let b = &feed.builtin;
@@ -303,10 +341,14 @@ async fn refresh_feed(ctx: &Ctx, feed: &Feed) -> Result<String, String> {
 
     let _writing = ctx.writing.lock().await;
     let redis_err = |e: redis::RedisError| format!("Valkey: {e}");
-    let mut c = ctx.conn.clone();
-    let owned: HashSet<String> = redis::cmd("SMEMBERS")
-        .arg(feed.key())
-        .query_async(&mut c)
+    let c = ctx.conn.clone();
+    let key = feed.key();
+    let owned: HashSet<String> =
+        while_loading(feed.builtin.name, LOADING_POLL, LOADING_LIMIT, || {
+            let mut c = c.clone();
+            let key = key.clone();
+            async move { redis::cmd("SMEMBERS").arg(key).query_async(&mut c).await }
+        })
         .await
         .map_err(redis_err)?;
 
@@ -661,4 +703,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     repsheet_event::shutdown_signal().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn loading() -> redis::RedisError {
+        (
+            redis::ErrorKind::Server(redis::ServerErrorKind::BusyLoading),
+            "loading",
+        )
+            .into()
+    }
+
+    async fn run(fail: usize, limit_ms: u64, err: fn() -> redis::RedisError) -> (bool, usize) {
+        let calls = AtomicUsize::new(0);
+        let r = while_loading(
+            "test",
+            Duration::from_millis(10),
+            Duration::from_millis(limit_ms),
+            || {
+                let n = calls.fetch_add(1, Ordering::Relaxed);
+                async move { if n < fail { Err(err()) } else { Ok(()) } }
+            },
+        )
+        .await;
+        (r.is_ok(), calls.load(Ordering::Relaxed))
+    }
+
+    #[tokio::test]
+    async fn waits_while_valkey_loads() {
+        assert_eq!(run(3, 1000, loading).await, (true, 4));
+    }
+
+    #[tokio::test]
+    async fn gives_up_after_the_limit() {
+        let (ok, calls) = run(usize::MAX, 50, loading).await;
+        assert!(!ok);
+        assert!((4..=6).contains(&calls), "{calls}");
+    }
+
+    #[tokio::test]
+    async fn other_errors_are_not_retried() {
+        let other = || (redis::ErrorKind::Io, "boom").into();
+        assert_eq!(run(1, 1000, other).await, (false, 1));
+    }
 }
