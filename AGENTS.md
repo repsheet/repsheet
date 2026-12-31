@@ -18,15 +18,22 @@ Needs a C compiler, make, a Rust toolchain (1.88 or later) and `uv`.
 
 - `make bootstrap`: fetch and build pinned hiredis, Valkey and nginx into `.deps/`
 - `make`: build the module, nginx, admin UI and passive detectors
-- `make test`: full test suite (after `make bootstrap`); narrower targets are
-  `test-module`, `test-nginx`, `test-admin` and `test-passive`
-- `make sanitize`: the suite with ASan/UBSan
+- `make test`: build the module, admin UI and detectors, then run the pytest
+  suite only, with no `cargo test` (after `make bootstrap`)
+- `make test-admin`, `make test-passive`: run that crate's `cargo test`, which
+  `make test` does not, and its pytest files
+- `make test-module`, `make test-nginx`: run `test_module.py` or `test_nginx.py` only
+- `make sanitize`: the pytest suite with ASan/UBSan on the module, Valkey and nginx
 - CI lint, run in `admin/` and in `detectors/passive/`:
   `cargo fmt --check && cargo clippy --all-targets -- -D warnings`
 - `make format`: rewrites `common/`, `redis/src/`, `admin/` and `detectors/passive/` in place
 
 ## Pitfalls
 
+- `make test` and the `test-*` targets do not rebuild nginx; run `make nginx`
+  after changing `nginx/` or `common/`, or the old module is tested.
+- `make sanitize` does not build the admin UI or detectors: it tests whatever
+  binaries exist and skips those tests if there are none.
 - Pushing a `v*` tag runs the release workflow, which publishes a GitHub Release.
 - `make bump VERSION=x.y.z` sets the version in the module and the Rust crates; do not edit them one by one.
 - The nginx module follows nginx's own style; do not run `clang-format` on `nginx/`.
