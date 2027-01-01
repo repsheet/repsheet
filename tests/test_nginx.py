@@ -282,6 +282,8 @@ class TestSync:
             r.execute_command("REPSHEET.MARK", f"10.0.{i // 256}.{i % 256}")
         n = nginx_factory(conf())
         wait_status(n, 403)
+        # Decisions are enforced before the snapshot is counted.
+        wait_for(lambda: metrics(n)["repsheet_sync_snapshots_total"] == 1, message="snapshot")
         m = metrics(n)
         assert m["repsheet_decisions"] == 501
         assert m["repsheet_sync_snapshots_total"] == 1
@@ -294,9 +296,10 @@ class TestSync:
         pipe.execute()
         n = nginx_factory(conf())
         wait_status(n, 403)
-        wait_for(lambda: metrics(n)["repsheet_decisions"] == 5001, message="all pages")
-        assert metrics(n)["repsheet_sync_snapshots_total"] == 1
-        assert "loaded snapshot with 5001 decisions" in n.error_log()
+        # Decisions are enforced before the snapshot is counted, and it is logged after that.
+        wait_for(lambda: metrics(n)["repsheet_sync_snapshots_total"] == 1, message="snapshot")
+        assert metrics(n)["repsheet_decisions"] == 5001
+        wait_for(lambda: "loaded snapshot with 5001 decisions" in n.error_log(), message="snapshot log")
 
     def test_changes_during_paging_are_not_lost(self, nginx_factory, r):
         """Decisions added and cleared while nginx pages through the snapshot
