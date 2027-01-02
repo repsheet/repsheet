@@ -99,7 +99,7 @@ services:
       - valkey
 
   prometheus:
-    image: prom/prometheus:v3.16.0
+    image: prom/prometheus:v3.17.0
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.retention.time=7d
@@ -112,7 +112,7 @@ services:
       - nginx
 
   grafana:
-    image: grafana/grafana:13.3.1
+    image: grafana/grafana:13.4.1
     environment:
       # Local demo: anyone on this machine can view; sign in as admin/admin to edit.
       GF_AUTH_ANONYMOUS_ENABLED: "true"
