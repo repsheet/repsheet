@@ -3,7 +3,7 @@ import time
 import pytest
 import requests
 
-from conftest import Server, free_port, metrics, nginx_binary, wait_for
+from conftest import Server, free_port, metrics, wait_for
 
 BASE = """
     repsheet_redis {redis};

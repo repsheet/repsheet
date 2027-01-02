@@ -7,7 +7,6 @@ import threading
 import time
 
 import pytest
-import requests
 
 from conftest import free_port, metrics, wait_for
 from test_passive import Proc, binary, decision
